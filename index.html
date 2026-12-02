@@ -476,7 +476,7 @@ const sfx = {
   rattle: S(t => { for (let i = 0; i < 14; i++) noise({ t: t + i * .03 + rf(0, .02), dur: .04, vol: .08, ft: 'bandpass', f: rf(2500, 5000), q: 6 }); })
 };
 
-// Tiếng các bạn nhỏ hô "Yeah!" + vỗ tay (~2 giây). Tự chứa, nhận context để có thể kết xuất thử.
+// Tiếng các bạn nhỏ hô "Yeah!". Tự chứa, nhận context để có thể kết xuất thử.
 function cheerAt(c, dest, nb, t) {
   const R = (a, b) => a + Math.random() * (b - a);
   const out = c.createGain(); out.gain.value = .55; out.connect(dest);
@@ -505,14 +505,6 @@ function cheerAt(c, dest, nb, t) {
     bg.gain.setValueAtTime(.0001, t0); bg.gain.exponentialRampToValueAtTime(.05, t0 + .04); bg.gain.exponentialRampToValueAtTime(.0001, t0 + .5);
     br.connect(bf).connect(bg).connect(out); br.start(t0, R(0, .5)); br.stop(t0 + .55);
   });
-  // --- vỗ tay rào rào ~2 giây ---
-  for (let i = 0; i < 150; i++) {
-    const tc = t + .05 + 2.05 * Math.pow(Math.random(), 1.15), a = Math.max(.15, 1 - Math.pow((tc - t) / 2.25, 2));
-    const s = c.createBufferSource(), bp = c.createBiquadFilter(), g = c.createGain();
-    s.buffer = nb; s.loop = true; bp.type = 'bandpass'; bp.frequency.value = R(900, 2600); bp.Q.value = R(1, 2.2);
-    g.gain.setValueAtTime(.0001, tc); g.gain.exponentialRampToValueAtTime(2.2 * a * R(.5, 1), tc + .003); g.gain.exponentialRampToValueAtTime(.0001, tc + R(.04, .08));
-    s.connect(bp).connect(g).connect(out); s.start(tc, R(0, .9)); s.stop(tc + .1);
-  }
 }
 sfx.cheer = S(t => cheerAt(actx, sfxBus, noiseBuf, t + .05));
 
