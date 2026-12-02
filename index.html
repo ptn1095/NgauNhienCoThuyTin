@@ -234,6 +234,9 @@ input[type=range]:focus-visible{outline:3px solid var(--gold); outline-offset:8p
       <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg>
     </button>
     <div class="grow"><div class="crumb" id="crumb" hidden></div></div>
+    <button class="btn orange round" id="musicBtn" aria-label="Bật/tắt nhạc nền" aria-pressed="true">
+      <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l11-2v13" /><circle cx="6.5" cy="18" r="2.6" fill="#fff"/><circle cx="17.5" cy="16" r="2.6" fill="#fff"/><path id="musicOff" d="M3 3l18 18" stroke-width="3" hidden/></svg>
+    </button>
     <button class="btn purple round" id="soundBtn" aria-label="Bật/tắt âm thanh" aria-pressed="true">
       <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9v6h4l5 4V5L8 9z" fill="#fff"/><path id="waves" d="M16.5 8.5a5 5 0 010 7M19 6a8.5 8.5 0 010 12"/><path id="mute" d="M16 9l6 6M22 9l-6 6" hidden/></svg>
     </button>
@@ -382,44 +385,176 @@ const store = {
 let toastT;
 function toast(msg) { const t = $('#toast'); t.textContent = msg; t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => t.hidden = true, 2400); }
 
-// ================= sound =================
-let actx = null, soundOn = store.get('ttin-sound', true);
-function tone(f, dur = .12, type = 'sine', vol = .14, when = 0) {
-  if (!soundOn) return;
+// ================= sound (Web Audio, tự tổng hợp — không cần tệp âm thanh) =================
+let actx = null, sfxBus = null, musicBus = null, noiseBuf = null;
+let soundOn = store.get('ttin-sound', true), musicOn = store.get('ttin-music', true);
+const MUSIC_VOL = .5;
+function AC() {
   try {
-    actx = actx || new (window.AudioContext || window.webkitAudioContext)();
-    const t0 = actx.currentTime + when, o = actx.createOscillator(), g = actx.createGain();
-    o.type = type; o.frequency.setValueAtTime(f, t0);
-    g.gain.setValueAtTime(vol, t0); g.gain.exponentialRampToValueAtTime(.0008, t0 + dur);
-    o.connect(g).connect(actx.destination); o.start(t0); o.stop(t0 + dur + .02);
-  } catch (e) {}
+    if (!actx) {
+      const C = window.AudioContext || window.webkitAudioContext; if (!C) return null;
+      actx = new C();
+      const comp = actx.createDynamicsCompressor(); comp.connect(actx.destination);
+      sfxBus = actx.createGain(); sfxBus.connect(comp);
+      musicBus = actx.createGain(); musicBus.gain.value = 0; musicBus.connect(comp);
+      noiseBuf = actx.createBuffer(1, actx.sampleRate, actx.sampleRate);
+      const d = noiseBuf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+    }
+    if (actx.state === 'suspended') actx.resume();
+    return actx;
+  } catch (e) { return null; }
 }
+const mtof = m => 440 * Math.pow(2, (m - 69) / 12);
+function voice(o) {
+  const c = actx, t = o.t, os = c.createOscillator(), g = c.createGain();
+  os.type = o.type || 'sine'; os.frequency.setValueAtTime(o.f, t);
+  if (o.slide) os.frequency.exponentialRampToValueAtTime(o.slide, t + o.dur);
+  g.gain.setValueAtTime(.0001, t); g.gain.exponentialRampToValueAtTime(o.vol, t + (o.a || .005)); g.gain.exponentialRampToValueAtTime(.0001, t + o.dur);
+  let node = os;
+  if (o.lp) { const fl = c.createBiquadFilter(); fl.type = 'lowpass'; fl.frequency.value = o.lp; fl.Q.value = o.q || 1; os.connect(fl); node = fl; }
+  node.connect(g).connect(o.dest || sfxBus); os.start(t); os.stop(t + o.dur + .05);
+  return os;
+}
+function noise(o) {
+  const c = actx, s = c.createBufferSource(), fl = c.createBiquadFilter(), g = c.createGain();
+  s.buffer = noiseBuf; s.loop = true;
+  fl.type = o.ft || 'bandpass'; fl.frequency.setValueAtTime(o.f || 1000, o.t); if (o.f2) fl.frequency.exponentialRampToValueAtTime(o.f2, o.t + o.dur); fl.Q.value = o.q || 1;
+  g.gain.setValueAtTime(.0001, o.t); g.gain.exponentialRampToValueAtTime(o.vol, o.t + (o.a || .004)); g.gain.exponentialRampToValueAtTime(.0001, o.t + o.dur);
+  s.connect(fl).connect(g).connect(o.dest || sfxBus); s.start(o.t, Math.random() * .5); s.stop(o.t + o.dur + .05);
+}
+const S = fn => (...a) => { if (!soundOn || !AC()) return; try { fn(actx.currentTime, ...a); } catch (e) {} };
+function lfo(target, rate, depth, t, dur) { const l = actx.createOscillator(), g = actx.createGain(); l.frequency.value = rate; g.gain.value = depth; l.connect(g).connect(target); l.start(t); l.stop(t + dur + .05); }
 const sfx = {
-  tick: () => tone(rf(820, 980), .05, 'triangle', .07),
-  pop: () => tone(520, .1, 'triangle', .12),
-  grab: () => { tone(260, .18, 'square', .06); tone(390, .18, 'square', .05, .08); },
-  beep: (hi) => tone(hi ? 1046 : 660, hi ? .35 : .16, 'square', .07),
-  buzz: (dur) => {
-    if (!soundOn) return;
-    try {
-      actx = actx || new (window.AudioContext || window.webkitAudioContext)();
-      const t0 = actx.currentTime, g = actx.createGain(), f = actx.createBiquadFilter();
-      f.type = 'lowpass'; f.frequency.value = 1200;
-      g.gain.setValueAtTime(.0001, t0); g.gain.exponentialRampToValueAtTime(.09, t0 + .3);
-      g.gain.setValueAtTime(.09, t0 + dur - .7); g.gain.exponentialRampToValueAtTime(.0001, t0 + dur);
-      f.connect(g).connect(actx.destination);
-      [182, 226, 204].forEach((fr, i) => {
-        const o = actx.createOscillator(), l = actx.createOscillator(), lg = actx.createGain();
-        o.type = 'sawtooth'; o.frequency.value = fr; l.frequency.value = 17 + i * 6; lg.gain.value = fr * .05;
-        l.connect(lg).connect(o.frequency); o.connect(f);
-        o.start(t0); l.start(t0); o.stop(t0 + dur + .05); l.stop(t0 + dur + .05);
-      });
-    } catch (e) {}
-  },
-  win: () => [523, 659, 784, 1047, 1319].forEach((f, i) => tone(f, .3, 'triangle', .16, i * .1))
+  tick: S(t => voice({ f: rf(820, 980), t, dur: .05, type: 'triangle', vol: .07 })),
+  pop: S(t => voice({ f: 520, slide: 800, t, dur: .12, type: 'triangle', vol: .12 })),
+  grab: S(t => { voice({ f: 260, t, dur: .18, type: 'square', vol: .06, lp: 1500 }); voice({ f: 390, t: t + .08, dur: .18, type: 'square', vol: .05, lp: 1500 }); }),
+  beep: S((t, hi) => voice({ f: hi ? 1046 : 660, t, dur: hi ? .35 : .16, type: 'square', vol: .07, lp: 3000 })),
+  win: S(t => [523, 659, 784, 1047, 1319].forEach((f, i) => voice({ f, t: t + i * .1, dur: .32, type: 'triangle', vol: .16 }))),
+  // --- cừu & sói ---
+  bleat: S((t, hi) => {   // "be-e-e"
+    const f0 = hi ? 700 : rf(380, 540), dur = hi ? .7 : rf(.45, .7);
+    const os = actx.createOscillator(), fl = actx.createBiquadFilter(), g = actx.createGain(), trem = actx.createGain();
+    os.type = 'sawtooth'; os.frequency.setValueAtTime(f0, t); os.frequency.linearRampToValueAtTime(f0 * .9, t + dur);
+    lfo(os.frequency, rf(24, 32), f0 * .05, t, dur);
+    fl.type = 'bandpass'; fl.frequency.value = f0 * 2.5; fl.Q.value = 1.6;
+    trem.gain.value = .6; lfo(trem.gain, rf(13, 17), .4, t, dur);
+    g.gain.setValueAtTime(.0001, t); g.gain.exponentialRampToValueAtTime(hi ? .22 : .13, t + .05); g.gain.setValueAtTime(hi ? .22 : .13, t + dur * .6); g.gain.exponentialRampToValueAtTime(.0001, t + dur);
+    os.connect(fl).connect(trem).connect(g).connect(sfxBus); os.start(t); os.stop(t + dur + .05);
+  }),
+  howl: S(t => {          // "hú… ú…"
+    const os = actx.createOscillator(), fl = actx.createBiquadFilter(), g = actx.createGain();
+    os.type = 'triangle'; os.frequency.setValueAtTime(300, t); os.frequency.exponentialRampToValueAtTime(560, t + .45);
+    os.frequency.setValueAtTime(560, t + .9); os.frequency.exponentialRampToValueAtTime(330, t + 1.7);
+    lfo(os.frequency, 5.5, 9, t, 1.8);
+    fl.type = 'lowpass'; fl.frequency.value = 1400;
+    g.gain.setValueAtTime(.0001, t); g.gain.exponentialRampToValueAtTime(.16, t + .2); g.gain.setValueAtTime(.16, t + 1.2); g.gain.exponentialRampToValueAtTime(.0001, t + 1.8);
+    os.connect(fl).connect(g).connect(sfxBus); os.start(t); os.stop(t + 1.85);
+  }),
+  growl: S(t => {         // "gừ… ngoạm!"
+    const os = actx.createOscillator(), fl = actx.createBiquadFilter(), g = actx.createGain(), am = actx.createGain();
+    os.type = 'sawtooth'; os.frequency.setValueAtTime(95, t); os.frequency.linearRampToValueAtTime(75, t + .5);
+    fl.type = 'lowpass'; fl.frequency.value = 700;
+    am.gain.value = .6; lfo(am.gain, 32, .4, t, .55);
+    g.gain.setValueAtTime(.0001, t); g.gain.exponentialRampToValueAtTime(.25, t + .04); g.gain.exponentialRampToValueAtTime(.0001, t + .55);
+    os.connect(fl).connect(am).connect(g).connect(sfxBus); os.start(t); os.stop(t + .6);
+    noise({ t: t + .05, dur: .08, vol: .2, ft: 'lowpass', f: 1200 });
+  }),
+  // --- đào vàng ---
+  creak: S(t => voice({ f: rf(170, 210), slide: rf(240, 280), t, dur: .2, type: 'sawtooth', vol: .03, lp: 800 })),
+  whir: S((t, dur = .6, out = true) => {   // dây tời nhả ra / cuộn vào
+    noise({ t, dur, vol: .07, ft: 'bandpass', f: out ? 500 : 1500, f2: out ? 1700 : 400, q: 3 });
+    voice({ f: out ? 220 : 520, slide: out ? 540 : 200, t, dur, type: 'triangle', vol: .05 });
+  }),
+  clank: S(t => { [1250, 1870, 2630].forEach((f, i) => voice({ f, t, dur: .4 - i * .08, type: 'sine', vol: .1 / (i + 1) })); noise({ t, dur: .06, vol: .14, ft: 'highpass', f: 2500 }); }),
+  ratchet: S(t => { noise({ t, dur: .03, vol: .08, ft: 'bandpass', f: 2200, q: 4 }); voice({ f: 170, t, dur: .04, type: 'square', vol: .035, lp: 900 }); }),
+  // --- trái cây ---
+  rustle: S(t => noise({ t, dur: .4, vol: .06, ft: 'highpass', f: 2800, a: .06 })),
+  plop: S((t, k = 1) => { voice({ f: rf(150, 210) * (.85 + k * .25), slide: 55, t, dur: .17, type: 'sine', vol: .28 * k }); noise({ t, dur: .05, vol: .08 * k, ft: 'lowpass', f: 900 }); }),
+  plopHi: S(t => { voice({ f: 300, slide: 120, t, dur: .14, type: 'sine', vol: .25 }); voice({ f: 520, slide: 1040, t: t + .06, dur: .14, type: 'triangle', vol: .12 }); }),
+  // --- thả bi ---
+  peg: S((t, i) => { const sc = [0, 2, 4, 7, 9], m = 76 + sc[i % 5] + 12 * (Math.floor(i / 5) % 2); voice({ f: mtof(m), t, dur: .13, type: 'triangle', vol: .07 }); voice({ f: mtof(m) * 2.01, t, dur: .05, type: 'sine', vol: .03 }); }),
+  rattle: S(t => { for (let i = 0; i < 14; i++) noise({ t: t + i * .03 + rf(0, .02), dur: .04, vol: .08, ft: 'bandpass', f: rf(2500, 5000), q: 6 }); })
 };
-function paintSound() { $('#soundBtn').setAttribute('aria-pressed', soundOn); $('#waves').toggleAttribute('hidden', !soundOn); $('#mute').toggleAttribute('hidden', soundOn); }
+
+// Tiếng vo ve của bầy ong (vòng lặp liên tục)
+const beeLoop = {
+  g: null, level: -1,
+  set(l) {
+    if (l === this.level) return;
+    if (l > 0 && !this.g) {
+      if (!AC()) return;
+      this.g = actx.createGain(); this.g.gain.value = 0;
+      const fl = actx.createBiquadFilter(); fl.type = 'lowpass'; fl.frequency.value = 1300; fl.connect(this.g).connect(sfxBus);
+      const wob = actx.createGain(); wob.gain.value = .75; wob.connect(fl);
+      [184, 231, 207, 262].forEach((fr, i) => {
+        const o = actx.createOscillator(); o.type = 'sawtooth'; o.frequency.value = fr;
+        const l1 = actx.createOscillator(), lg = actx.createGain(); l1.frequency.value = 17 + i * 5; lg.gain.value = fr * .04; l1.connect(lg).connect(o.frequency);
+        const l2 = actx.createOscillator(), lg2 = actx.createGain(); l2.frequency.value = .3 + i * .17; lg2.gain.value = fr * .05; l2.connect(lg2).connect(o.frequency);
+        const og = actx.createGain(); og.gain.value = i === 3 ? .4 : 1; o.connect(og).connect(wob);
+        o.start(); l1.start(); l2.start();
+      });
+      const w = actx.createOscillator(), wg = actx.createGain(); w.frequency.value = .7; wg.gain.value = .25; w.connect(wg).connect(wob.gain); w.start();
+    }
+    this.level = l;
+    if (this.g) this.g.gain.setTargetAtTime(Math.max(0, l), actx.currentTime, .25);
+  }
+};
+
+// Nhạc nền vui tươi: mỗi trò một bài (nhịp, giọng, hoạ tiết khác nhau)
+const PROG = [[0, 4, 7], [7, 11, 14], [9, 12, 16], [5, 9, 12]];   // I – V – vi – IV
+const SONGS = {
+  wolf:   { bpm: 122, key: 65, lead: 'square',   arp: [0, 2, 1, 2, 3, 2, 1, 2], mel: [3, -1, 2, 3, -1, 2, 1, -1, 2, -1, 1, 2, -1, 0, -1, -1], swing: 0 },
+  gold:   { bpm: 104, key: 62, lead: 'triangle', arp: [0, 1, 2, 1, 3, 1, 2, 1], mel: [0, -1, 1, 2, -1, -1, 3, -1, 2, -1, 1, -1, 0, -1, -1, -1], swing: .2 },
+  bee:    { bpm: 132, key: 67, lead: 'triangle', arp: [0, 2, 3, 2, 1, 2, 3, 2], mel: [3, 2, -1, 3, -1, 1, -1, -1, 2, 1, -1, 2, -1, 0, -1, -1], swing: 0 },
+  fruit:  { bpm: 116, key: 60, lead: 'square',   arp: [0, 1, 2, 3, 2, 1, 2, 1], mel: [2, -1, 3, -1, 2, 1, -1, -1, 1, -1, 2, -1, 1, 0, -1, -1], swing: .12 },
+  plinko: { bpm: 138, key: 69, lead: 'square',   arp: [3, 2, 1, 0, 1, 2, 3, 2], mel: [3, -1, 3, 2, -1, 1, 2, -1, 3, -1, 2, -1, 1, -1, 0, -1], swing: 0 }
+};
+const music = {
+  song: null, step: 0, next: 0, timer: null, duckT: 0,
+  play(id) {
+    if (!musicOn || !SONGS[id]) return this.stop();
+    if (!AC()) return;
+    if (this.song === id && this.timer) return;
+    this.song = id; this.step = 0; this.next = actx.currentTime + .1;
+    musicBus.gain.setTargetAtTime(MUSIC_VOL, actx.currentTime, .3);
+    if (!this.timer) this.timer = setInterval(() => this.tick(), 25);
+  },
+  stop() {
+    if (this.timer) { clearInterval(this.timer); this.timer = null; }
+    this.song = null; if (musicBus) musicBus.gain.setTargetAtTime(0, actx.currentTime, .2);
+  },
+  duck() { if (!musicBus || !this.timer) return; musicBus.gain.setTargetAtTime(MUSIC_VOL * .25, actx.currentTime, .1); clearTimeout(this.duckT); this.duckT = setTimeout(() => { if (this.timer) musicBus.gain.setTargetAtTime(MUSIC_VOL, actx.currentTime, .8); }, 3500); },
+  tick() {
+    const sg = SONGS[this.song]; if (!sg || !actx) return;
+    const spb = 60 / sg.bpm / 2;
+    if (this.next < actx.currentTime - .2) this.next = actx.currentTime + .05;
+    while (this.next < actx.currentTime + .15) {
+      try { this.note(sg, this.step, this.next, spb); } catch (e) {}
+      this.next += spb * (1 + (this.step % 2 ? -sg.swing : sg.swing));
+      this.step++;
+    }
+  },
+  note(sg, k, t, spb) {
+    const D = musicBus, s = k % 8, ch = PROG[Math.floor(k / 8) % 4], tones = [ch[0], ch[1], ch[2], ch[0] + 12];
+    if (s % 4 === 0) voice({ f: 150, slide: 45, t, dur: .2, type: 'sine', vol: .4, dest: D });
+    if (s === 2 || s === 6) noise({ t, dur: .12, vol: .13, ft: 'bandpass', f: 1800, q: .8, dest: D });
+    if (s % 2) noise({ t, dur: .03, vol: .05, ft: 'highpass', f: 7000, dest: D });
+    if ([0, 3, 4, 6].includes(s)) voice({ f: mtof(sg.key - 24 + ch[0] + (s === 6 ? 7 : 0)), t, dur: spb * 1.5, type: 'triangle', vol: .26, dest: D });
+    voice({ f: mtof(sg.key - 12 + tones[sg.arp[s]]), t, dur: spb * .85, type: sg.lead, vol: .04, lp: 2200, dest: D });
+    const m = sg.mel[k % 16];
+    if (m >= 0) voice({ f: mtof(sg.key + tones[m]), t, dur: spb * 1.8, type: 'triangle', vol: .09, a: .01, dest: D });
+  }
+};
+function updateMusic() { if (current === 'picker' && musicOn) music.play(themeId); else music.stop(); }
+document.addEventListener('pointerdown', () => { if (AC()) updateMusic(); }, { capture: true });
+document.addEventListener('keydown', () => { if (AC()) updateMusic(); }, { capture: true });
+
+function paintSound() {
+  $('#soundBtn').setAttribute('aria-pressed', soundOn); $('#waves').toggleAttribute('hidden', !soundOn); $('#mute').toggleAttribute('hidden', soundOn);
+  $('#musicBtn').setAttribute('aria-pressed', musicOn); $('#musicOff').toggleAttribute('hidden', musicOn);
+}
 $('#soundBtn').onclick = () => { soundOn = !soundOn; store.set('ttin-sound', soundOn); paintSound(); if (soundOn) sfx.pop(); };
+$('#musicBtn').onclick = () => { musicOn = !musicOn; store.set('ttin-music', musicOn); paintSound(); updateMusic(); };
 paintSound();
 
 // ================= name list =================
@@ -502,6 +637,7 @@ function show() {
   if (current === 'groups') updatePlan();
   if (current === 'picker') { if (!running) buildScene(); }
   window.scrollTo(0, 0);
+  if (actx) updateMusic();
 }
 $('#goGroups').onclick = () => location.hash = 'nhom';
 $('#goPicker').onclick = () => location.hash = 'chon';
@@ -744,16 +880,18 @@ function sceneWolf(names) {
   const grass = Array.from({ length: 80 }, () => ({ x: rf(0, W), y: rf(F.y, H), s: rf(.6, 1.3) }));
   const flowers = Array.from({ length: 22 }, () => ({ x: rf(10, W - 10), y: rf(F.y + 10, H - 10), c: ['#ff9fc4', '#fff07a', '#ffffff', '#c8a8ff'][rnd(4)] }));
   const wolf = { x: -80, y: H / 2, vx: 0, vy: 0, dir: 1, on: false, ph: 0 };
-  let state = 'idle', t = 0, targets = [], ti = 0, tt = 0, wi = -1, done = null, endT = 0;
+  let state = 'idle', t = 0, targets = [], ti = 0, tt = 0, wi = -1, done = null, endT = 0, bleatT = 1.5;
   return {
     W, H,
     start(w, cb) {
-      wi = w; done = cb; state = 'chase'; wolf.on = true; wolf.x = -60; wolf.y = H / 2 + 40;
+      sfx.howl(); wi = w; done = cb; state = 'chase'; wolf.on = true; wolf.x = -60; wolf.y = H / 2 + 40;
       targets = [...shuffle([...Array(n).keys()].filter(i => i !== w)).slice(0, Math.min(4, n - 1)), w]; ti = 0; tt = 0;
     },
-    startManual(cb) { done = () => cb(wi); state = 'manual'; wolf.on = true; wolf.x = -40; wolf.y = H / 2 + 40; },
+    startManual(cb) { sfx.howl(); done = () => cb(wi); state = 'manual'; wolf.on = true; wolf.x = -40; wolf.y = H / 2 + 40; },
     update(dt) {
       t += dt;
+      bleatT -= dt;
+      if (bleatT <= 0 && state !== 'end') { const run = sheep.some(q => q.run); sfx.bleat(); bleatT = run ? rf(.6, 1.2) : rf(2.5, 5); }
       for (let i = 0; i < n; i++) {
         const s = sheep[i];
         s.ph += dt * (s.run ? 16 : 4);
@@ -789,7 +927,7 @@ function sceneWolf(names) {
         wolf.vx = lerp(wolf.vx, dx / d * sp, k); wolf.vy = lerp(wolf.vy, dy / d * sp, k);
         wolf.x += wolf.vx * dt; wolf.y += wolf.vy * dt; wolf.ph += dt * 18;
         if (Math.abs(wolf.vx) > 8) wolf.dir = Math.sign(wolf.vx);
-        if (final && d < r + 18) { tg.caught = true; state = 'caught'; endT = 0; sfx.grab(); }
+        if (final && d < r + 18) { tg.caught = true; state = 'caught'; endT = 0; sfx.growl(); sfx.bleat(true); }
       } else if (state === 'manual') {
         let tx = 0, ty = 0; const K = ctl.keys;
         if (K.left || K.right || K.up || K.down) { tx = (K.right - K.left); ty = (K.down - K.up); const m = Math.hypot(tx, ty) || 1; tx = tx / m * 320; ty = ty / m * 320; }
@@ -799,7 +937,7 @@ function sceneWolf(names) {
         wolf.x = clamp(wolf.x + wolf.vx * dt, -60, W + 60); wolf.y = clamp(wolf.y + wolf.vy * dt, F.y, H - 20);
         if (Math.hypot(wolf.vx, wolf.vy) > 20) wolf.ph += dt * 18;
         if (Math.abs(wolf.vx) > 8) wolf.dir = Math.sign(wolf.vx);
-        for (let i = 0; i < n; i++) { const s = sheep[i]; if (Math.hypot(s.x - wolf.x, s.y - wolf.y) < r + 18) { wi = i; s.caught = true; state = 'caught'; endT = 0; sfx.grab(); break; } }
+        for (let i = 0; i < n; i++) { const s = sheep[i]; if (Math.hypot(s.x - wolf.x, s.y - wolf.y) < r + 18) { wi = i; s.caught = true; state = 'caught'; endT = 0; sfx.growl(); sfx.bleat(true); break; } }
       } else if (state === 'caught') {
         endT += dt; if (endT > .9) { state = 'end'; const cb = done; done = null; cb && cb(); }
       }
@@ -843,7 +981,7 @@ function sceneGold(names) {
   const nug = pts.map((p, i) => ({ x: p.x, y: p.y, name: shortName(names[i], n), verts: Array.from({ length: 9 }, () => rf(.82, 1.12)), ang: Math.atan2(p.x - ox, p.y - oy) }));
   const A = Math.min(1.48, Math.max(.9, ...nug.map(g => Math.abs(g.ang))) + .1);
   const rocks = Array.from({ length: 34 }, () => ({ x: rf(0, W), y: rf(GY + 20, H), r: rf(4, 11), c: ['#9b6a43', '#b07a4c', '#7f5638'][rnd(3)] }));
-  let state = 'idle', t = 0, ang = 0, len = 34, tgtLen = 0, wi = -1, done = null, hold = 0, grabbed = null;
+  let state = 'idle', t = 0, ang = 0, len = 34, tgtLen = 0, wi = -1, done = null, hold = 0, grabbed = null, ratT = 0, pAng = 0;
   const place = () => { if (grabbed) { grabbed.x = ox + Math.sin(ang) * (len + r * .7); grabbed.y = oy + Math.cos(ang) * (len + r * .7); } };
   return {
     W, H,
@@ -851,20 +989,23 @@ function sceneGold(names) {
     startManual(cb) { done = () => cb(wi); state = 'mswing'; ctl.tap = false; },
     update(dt) {
       t += dt;
-      if (state === 'mswing') { ang = Math.sin(t * 1.7) * A; if (ctl.tap) { ctl.tap = false; state = 'mshoot'; sfx.pop(); } }
+      if (['idle', 'swing', 'aim', 'mswing'].includes(state) && pAng * ang < 0) sfx.creak();
+      pAng = ang;
+      if (state === 'pull') { ratT -= dt; if (ratT <= 0) { sfx.ratchet(); ratT = .1; } }
+      if (state === 'mswing') { ang = Math.sin(t * 1.7) * A; if (ctl.tap) { ctl.tap = false; state = 'mshoot'; sfx.whir(.8, true); } }
       else if (state === 'mshoot') {
         len += dt * 520;
         const hx = ox + Math.sin(ang) * len, hy = oy + Math.cos(ang) * len;
         const hit = nug.findIndex(g => Math.hypot(g.x - hx, g.y - hy) < r * 1.05);
-        if (hit >= 0) { wi = hit; grabbed = nug[hit]; state = 'pull'; sfx.grab(); }
-        else if (hx < 0 || hx > W || hy > H - 6) { state = 'mback'; sfx.tick(); }
+        if (hit >= 0) { wi = hit; grabbed = nug[hit]; state = 'pull'; sfx.clank(); }
+        else if (hx < 0 || hx > W || hy > H - 6) { state = 'mback'; sfx.whir(.5, false); }
       } else if (state === 'mback') { len -= dt * 700; if (len <= 34) { len = 34; state = 'mswing'; ctl.tap = false; } }
       else if (state === 'idle' || state === 'swing' || state === 'aim') {
         const prev = ang; ang = Math.sin(t * 1.7) * A;
         if (state === 'swing') { hold += dt; if (hold > 2.2) state = 'aim'; }
-        else if (state === 'aim') { const g = nug[wi]; if ((prev - g.ang) * (ang - g.ang) <= 0) { ang = g.ang; state = 'shoot'; tgtLen = Math.hypot(g.x - ox, g.y - oy) - r * .7; sfx.pop(); } }
+        else if (state === 'aim') { const g = nug[wi]; if ((prev - g.ang) * (ang - g.ang) <= 0) { ang = g.ang; state = 'shoot'; tgtLen = Math.hypot(g.x - ox, g.y - oy) - r * .7; sfx.whir(.7, true); } }
       } else if (state === 'shoot') {
-        len += dt * 620; if (len >= tgtLen) { len = tgtLen; state = 'pull'; grabbed = nug[wi]; sfx.grab(); }
+        len += dt * 620; if (len >= tgtLen) { len = tgtLen; state = 'pull'; grabbed = nug[wi]; sfx.clank(); }
       } else if (state === 'pull') {
         len -= dt * 230; if (len <= 34) { len = 34; state = 'up'; hold = 0; } place();
       } else if (state === 'up') {
@@ -945,7 +1086,7 @@ function sceneBee(names) {
       t += dt; bees.forEach(b => b.ph += dt * 48);
       if (state === 'idle' || state === 'count') {
         bees.forEach(b => { b.x = b.x0 + Math.sin(b.bp + t * 2.1) * 5; b.y = b.y0 + Math.cos(b.bp * 1.3 + t * 2.7) * 6; });
-        if (state === 'count') { const k = Math.floor(t / .55); if (k !== lastC && k <= 3) { lastC = k; sfx.beep(k === 3); } if (t >= 2.0) { state = 'race'; rt = 0; sfx.buzz(2.8); } }
+        if (state === 'count') { const k = Math.floor(t / .55); if (k !== lastC && k <= 3) { lastC = k; sfx.beep(k === 3); } if (t >= 2.0) { state = 'race'; rt = 0; } }
       } else if (state === 'race') {
         rt += dt;
         bees.forEach(b => {
@@ -995,17 +1136,17 @@ function sceneFruit(names) {
   let mOrder = [], mTimer = 0;
   const fall = (f, dt) => {
     f.vy += (state === 'mplay' ? 620 : 1500) * dt; f.y += f.vy * dt;
-    if (f.y > GR - r) { f.y = GR - r; f.vy *= -.35; if (Math.abs(f.vy) < 70) { f.vy = 0; f.st = 'ground'; } else sfx.tick(); }
+    if (f.y > GR - r) { f.y = GR - r; if (f.vy > 60) sfx.plop(clamp(f.vy / 800, .15, 1)); f.vy *= -.35; if (Math.abs(f.vy) < 70) { f.vy = 0; f.st = 'ground'; } }
   };
   const moveBasket = (tx, sp, dt) => { const d = tx - basket.x; basket.x += Math.sign(d) * Math.min(Math.abs(d), sp * dt); basket.x = clamp(basket.x, basket.w / 2 + 10, W - basket.w / 2 - 10); return Math.abs(tx - basket.x) < 1; };
   return {
     W, H,
     start(w, cb) {
-      wi = w; done = cb; state = 'shake'; st = 0;
+      wi = w; done = cb; state = 'shake'; st = 0; sfx.rustle(); setTimeout(sfx.rustle, 400);
       decoys = Math.min(5, n - 1);
       timer = 0;
     },
-    startManual(cb) { done = () => cb(wi); state = 'mplay'; mOrder = shuffle([...Array(n).keys()]); mTimer = .6; },
+    startManual(cb) { sfx.rustle(); done = () => cb(wi); state = 'mplay'; mOrder = shuffle([...Array(n).keys()]); mTimer = .6; },
     update(dt) {
       t += dt;
       fruits.forEach(f => { f.py = f.y; if (f.st === 'fall') fall(f, dt); });
@@ -1015,11 +1156,11 @@ function sceneFruit(names) {
         else if (ctl.has) moveBasket(ctl.x, 1100, dt);
         const top = basket.y - r * .1;
         const ci = fruits.findIndex(f => f.st === 'fall' && f.vy > 0 && f.py < top && f.y >= top && Math.abs(f.x - basket.x) < basket.w / 2);
-        if (ci >= 0) { wi = ci; const f = fruits[ci]; f.y = top; f.st = 'in'; state = 'caught'; st = 0; sfx.grab(); return; }
+        if (ci >= 0) { wi = ci; const f = fruits[ci]; f.y = top; f.st = 'in'; state = 'caught'; st = 0; sfx.plopHi(); return; }
         mTimer -= dt;
         if (mTimer <= 0) {
           if (!mOrder.length && fruits.every(f => f.st === 'ground')) { fruits.forEach(f => { f.x = f.hx; f.y = f.hy; f.vy = 0; f.st = 'tree'; }); mOrder = shuffle([...Array(n).keys()]); mTimer = 1; toast('Hụt hết rồi! Cây lại ra quả, thử lại nào'); }
-          else if (mOrder.length) { const f = fruits[mOrder.pop()]; f.st = 'fall'; f.vy = 0; sfx.pop(); mTimer = clamp(1.3 - n * .01, .8, 1.2); }
+          else if (mOrder.length) { const f = fruits[mOrder.pop()]; f.st = 'fall'; f.vy = 0; sfx.rustle(); mTimer = clamp(1.3 - n * .01, .8, 1.2); }
         }
       }
       else if (state === 'idle') { moveBasket(W / 2 + Math.sin(t * .6) * 260, 120, dt); }
@@ -1030,15 +1171,15 @@ function sceneFruit(names) {
         if (timer <= 0 && decoys > 0) {
           const cand = fruits.filter((f, i) => f.st === 'tree' && i !== wi).sort((a, b) => Math.abs(b.x - basket.x) - Math.abs(a.x - basket.x));
           const pick = cand[rnd(Math.max(1, Math.ceil(cand.length / 3)))];
-          if (pick) { pick.st = 'fall'; pick.vy = 0; chase = pick; sfx.pop(); }
+          if (pick) { pick.st = 'fall'; pick.vy = 0; chase = pick; sfx.rustle(); }
           decoys--; timer = .8;
         } else if (decoys <= 0 && timer <= -.3) { state = 'aim'; }
       } else if (state === 'aim') {
         if (moveBasket(fruits[wi].x, 420, dt)) { state = 'final'; st = 0; }
       } else if (state === 'final') {
         st += dt; const f = fruits[wi];
-        if (f.st === 'tree' && st > .35) { f.st = 'drop'; f.vy = 0; sfx.pop(); }
-        if (f.st === 'drop') { f.vy += 1500 * dt; f.y += f.vy * dt; if (f.y >= basket.y - r * .1) { f.y = basket.y - r * .1; f.st = 'in'; state = 'caught'; st = 0; sfx.grab(); } }
+        if (f.st === 'tree' && st > .35) { f.st = 'drop'; f.vy = 0; sfx.rustle(); }
+        if (f.st === 'drop') { f.vy += 1500 * dt; f.y += f.vy * dt; if (f.y >= basket.y - r * .1) { f.y = basket.y - r * .1; f.st = 'in'; state = 'caught'; st = 0; sfx.plopHi(); } }
       } else if (state === 'caught') {
         st += dt; if (st > .9 && done) { const cb = done; done = null; state = 'end'; cb(); }
       }
@@ -1135,7 +1276,7 @@ function sceneBalls(names) {
   }
   function dump() {
     balls.forEach((b, i) => { b.x = home[i].x; b.y = home[i].y; b.vx = rf(-140, 140) + (b.x - W / 2) * 1.3; b.vy = rf(-160, 0); b.gone = false; b.caught = false; });
-    state = 'mrun'; simT = 0; acc = 0; ctl.tap = false;
+    state = 'mrun'; simT = 0; acc = 0; ctl.tap = false; sfx.rattle();
   }
   function presim() {
     const B = home.map(h => ({ x: h.x, y: h.y, vx: rf(-140, 140) + (h.x - W / 2) * 1.3, vy: rf(-160, 0), gone: false, caught: false }));
@@ -1172,7 +1313,7 @@ function sceneBalls(names) {
       }
       if (!pathF && last) { sim = last; const cw = last.cross[w], X0 = catX; pathF = tt => lerp(X0, cw.x, ease(clamp(tt / cw.t, 0, 1))); }
       if (!sim) { balls[w].caught = true; state = 'caught'; endT = 0; return; }
-      state = 'run'; simT = 0;
+      state = 'run'; simT = 0; sfx.rattle();
     },
     startManual(cb) { done = () => cb(wi); CW = r * 5; dump(); },
     update(dt) {
@@ -1209,9 +1350,9 @@ function sceneBalls(names) {
         endT += dt;
         if (state === 'caught' && endT > 1.1 && done) { const cb = done; done = null; state = 'end'; cb(); }
       }
-      let hitNow = false;
-      balls.forEach(b => { if (b.gone || b.caught || b.y < 220) return; pegs.forEach(p => { if (Math.abs(b.x - p.x) < r + pr + 2 && Math.abs(b.y - p.y) < r + pr + 2) { if (p.glow < .5) hitNow = true; p.glow = 1; } }); });
-      if (hitNow && t - lastTick > .06) { lastTick = t; sfx.tick(); }
+      let hitIdx = -1;
+      balls.forEach(b => { if (b.gone || b.caught || b.y < 220) return; pegs.forEach((p, pi) => { if (Math.abs(b.x - p.x) < r + pr + 2 && Math.abs(b.y - p.y) < r + pr + 2) { if (p.glow < .5) hitIdx = pi; p.glow = 1; } }); });
+      if (hitIdx >= 0 && t - lastTick > .045) { lastTick = t; sfx.peg(hitIdx); }
       const wb = balls[wi]; if (wb && wb.caught) { wb.x = catX; wb.y = YC + r * .5; }
     },
     draw(c) {
@@ -1333,7 +1474,7 @@ function renderThemes() {
     const ic = document.createElement('canvas'); ic.width = 280; ic.height = 170; drawIcon(th.id, ic);
     const lab = document.createElement('b'); lab.textContent = th.name;
     b.append(ic, lab);
-    b.onclick = () => { if (running) return; themeId = th.id; store.set('ttin-theme', themeId); box.querySelectorAll('.theme').forEach(x => x.setAttribute('aria-pressed', x === b)); buildScene(); sfx.pop(); };
+    b.onclick = () => { if (running) return; themeId = th.id; store.set('ttin-theme', themeId); box.querySelectorAll('.theme').forEach(x => x.setAttribute('aria-pressed', x === b)); buildScene(); sfx.pop(); updateMusic(); };
     box.appendChild(b);
   });
 }
@@ -1379,6 +1520,7 @@ listeners.push(() => { if (current === 'picker' && !running) buildScene(); });
 let last = performance.now();
 function frame(now) {
   const dt = Math.min(.05, (now - last) / 1000); last = now;
+  beeLoop.set(actx && soundOn && current === 'picker' && themeId === 'bee' && scene ? (running ? .11 : .035) : 0);
   if (current === 'picker' && scene) { scene.update(dt); ctx.clearRect(0, 0, scene.W, scene.H); scene.draw(ctx); }
   requestAnimationFrame(frame);
 }
@@ -1387,7 +1529,7 @@ requestAnimationFrame(frame);
 // ================= winner & confetti =================
 function showWinner(name) {
   $('#winName').textContent = name; $('#winSub').textContent = theme().sub;
-  $('#winModal').hidden = false; $('#winOk').focus(); sfx.win(); confetti();
+  $('#winModal').hidden = false; $('#winOk').focus(); music.duck(); sfx.win(); confetti();
 }
 const closeWin = () => { $('#winModal').hidden = true; };
 $('#winOk').onclick = closeWin;
