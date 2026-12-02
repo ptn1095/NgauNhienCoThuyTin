@@ -476,6 +476,46 @@ const sfx = {
   rattle: S(t => { for (let i = 0; i < 14; i++) noise({ t: t + i * .03 + rf(0, .02), dur: .04, vol: .08, ft: 'bandpass', f: rf(2500, 5000), q: 6 }); })
 };
 
+// Tiếng các bạn nhỏ hô "Yeah!" + vỗ tay (~2 giây). Tự chứa, nhận context để có thể kết xuất thử.
+function cheerAt(c, dest, nb, t) {
+  const R = (a, b) => a + Math.random() * (b - a);
+  const out = c.createGain(); out.gain.value = .55; out.connect(dest);
+  // --- "Yeah!": 6 giọng trẻ em, lệch nhau một chút như cả lớp cùng hô ---
+  [[1, 0], [1.12, .04], [.93, .03], [1.22, .08], [1.05, .11], [.98, .06]].forEach(([k, d]) => {
+    const t0 = t + d, dur = 1.15 + R(-.08, .12), f0 = 340 * k;
+    const os = c.createOscillator(); os.type = 'sawtooth';
+    os.frequency.setValueAtTime(f0 * .8, t0);
+    os.frequency.exponentialRampToValueAtTime(f0 * 1.4, t0 + .2);
+    os.frequency.exponentialRampToValueAtTime(f0 * 1.25, t0 + .6);
+    os.frequency.exponentialRampToValueAtTime(f0 * .9, t0 + dur);
+    const vb = c.createOscillator(), vg = c.createGain(); vb.frequency.value = R(5, 7); vg.gain.value = f0 * .025; vb.connect(vg).connect(os.frequency);
+    const amp = c.createGain();
+    amp.gain.setValueAtTime(.0001, t0); amp.gain.exponentialRampToValueAtTime(1, t0 + .05);
+    amp.gain.setValueAtTime(.85, t0 + .75); amp.gain.exponentialRampToValueAtTime(.0001, t0 + dur);
+    os.connect(amp);
+    // formant trượt /i/ → /e/ → /a/ = "ye-ah"
+    [[[330, 560, 1000], 5, 3.2], [[3000, 2500, 1750], 7, 1.6], [[3700, 3500, 3250], 8, .8]].forEach(([fs, q, g]) => {
+      const bp = c.createBiquadFilter(); bp.type = 'bandpass'; bp.Q.value = q;
+      bp.frequency.setValueAtTime(fs[0], t0); bp.frequency.linearRampToValueAtTime(fs[1], t0 + .1); bp.frequency.linearRampToValueAtTime(fs[2], t0 + .28);
+      const gg = c.createGain(); gg.gain.value = g / 6; amp.connect(bp).connect(gg).connect(out);
+    });
+    os.start(t0); vb.start(t0); os.stop(t0 + dur + .05); vb.stop(t0 + dur + .05);
+    const br = c.createBufferSource(), bf = c.createBiquadFilter(), bg = c.createGain();
+    br.buffer = nb; br.loop = true; bf.type = 'highpass'; bf.frequency.value = 2500;
+    bg.gain.setValueAtTime(.0001, t0); bg.gain.exponentialRampToValueAtTime(.05, t0 + .04); bg.gain.exponentialRampToValueAtTime(.0001, t0 + .5);
+    br.connect(bf).connect(bg).connect(out); br.start(t0, R(0, .5)); br.stop(t0 + .55);
+  });
+  // --- vỗ tay rào rào ~2 giây ---
+  for (let i = 0; i < 150; i++) {
+    const tc = t + .05 + 2.05 * Math.pow(Math.random(), 1.15), a = Math.max(.15, 1 - Math.pow((tc - t) / 2.25, 2));
+    const s = c.createBufferSource(), bp = c.createBiquadFilter(), g = c.createGain();
+    s.buffer = nb; s.loop = true; bp.type = 'bandpass'; bp.frequency.value = R(900, 2600); bp.Q.value = R(1, 2.2);
+    g.gain.setValueAtTime(.0001, tc); g.gain.exponentialRampToValueAtTime(2.2 * a * R(.5, 1), tc + .003); g.gain.exponentialRampToValueAtTime(.0001, tc + R(.04, .08));
+    s.connect(bp).connect(g).connect(out); s.start(tc, R(0, .9)); s.stop(tc + .1);
+  }
+}
+sfx.cheer = S(t => cheerAt(actx, sfxBus, noiseBuf, t + .05));
+
 // Tiếng vo ve của bầy ong (vòng lặp liên tục)
 const beeLoop = {
   g: null, level: -1,
@@ -1529,7 +1569,7 @@ requestAnimationFrame(frame);
 // ================= winner & confetti =================
 function showWinner(name) {
   $('#winName').textContent = name; $('#winSub').textContent = theme().sub;
-  $('#winModal').hidden = false; $('#winOk').focus(); music.duck(); sfx.win(); confetti();
+  $('#winModal').hidden = false; $('#winOk').focus(); music.duck(); sfx.cheer(); sfx.win(); confetti();
 }
 const closeWin = () => { $('#winModal').hidden = true; };
 $('#winOk').onclick = closeWin;
