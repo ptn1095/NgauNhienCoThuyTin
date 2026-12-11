@@ -1603,7 +1603,7 @@ function confStep() {
   const nhom = ds.filter(l => l.nhom), lop = ds.filter(l => !l.nhom), khoi = [...new Set(lop.map(l => l.khoi))];
   const op = l => `<option value="${e(l.ten)}">${e(l.ten)} (${l.tenHS.length} bạn)</option>`;
   sel.innerHTML = '<option value="">🌷 Chọn lớp có sẵn…</option>' +
-    (nhom.length ? `<optgroup label="🏆 Đội tuyển, nhóm">${nhom.map(op).join('')}</optgroup>` : '') +
+    (nhom.length ? `<optgroup label="🏆 Lớp tự tạo">${nhom.map(op).join('')}</optgroup>` : '') +
     khoi.map(k => `<optgroup label="Khối ${e(k)}">${lop.filter(l => l.khoi === k).map(op).join('')}</optgroup>`).join('');
   $('#lopSan').hidden = false;
   function chon(ten, im) {
