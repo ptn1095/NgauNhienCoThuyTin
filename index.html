@@ -116,6 +116,9 @@ textarea{
   box-shadow:inset 0 3px 0 rgba(0,0,0,.35), 0 0 0 2px var(--frame-soft);
 }
 textarea:focus{outline:none; box-shadow:inset 0 3px 0 rgba(0,0,0,.35), 0 0 0 3px var(--gold)}
+.lopsan{margin-bottom:10px}
+.lopsan select{width:100%; border:0; border-radius:14px; padding:10px 12px; background:var(--field); color:var(--ink); font:800 1rem/1.2 var(--body); cursor:pointer;
+  box-shadow:inset 0 3px 0 rgba(0,0,0,.35), 0 0 0 2px var(--gold)}
 .hint{margin:.6em 0 0; color:var(--muted); font-size:.86rem; font-weight:700; line-height:1.4}
 .hint.tag{display:inline-block; background:rgba(255,210,63,.16); color:#ffe48a; padding:.3em .7em; border-radius:10px}
 .row{display:flex; flex-wrap:wrap; gap:10px; align-items:center}
@@ -342,6 +345,7 @@ input[type=range]:focus-visible{outline:3px solid var(--gold); outline-offset:8p
 <!-- shared list panel (moved into each screen) -->
 <div class="panel" id="listPanel">
   <div class="panel-head"><h3>Danh sách lớp</h3><span class="count" id="count">0 bạn</span></div>
+  <div class="lopsan" id="lopSan" hidden><select id="chonLop" aria-label="Chọn lớp có sẵn"></select></div>
   <textarea id="names" spellcheck="false" placeholder="Dán cột tên từ Excel vào đây, mỗi tên một dòng"></textarea>
   <p class="hint tag" id="sampleNote" hidden>Đây là danh sách mẫu. Dán danh sách lớp của cô để thay thế.</p>
   <div class="row mt">
@@ -369,6 +373,8 @@ input[type=range]:focus-visible{outline:3px solid var(--gold); outline-offset:8p
 <div class="toast" id="toast" hidden></div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<!-- Danh sách lớp cô lưu trong Vườn lớp học (chỉ nằm trên máy cô, không có trên mạng) -->
+<script src="/PhieuTuongTac/assets/js/dslop.js"></script>
 <script>
 (() => {
 // ================= helpers =================
@@ -1589,6 +1595,28 @@ function confStep() {
 }
 
 // ================= boot =================
+// ================= lớp có sẵn (từ Vườn lớp học, chỉ trên máy này) =================
+(function () {
+  if (!window.DSLop || !DSLop.coDuLieu()) return;
+  const ds = DSLop.cacLop(); if (!ds.length) return;
+  const sel = $('#chonLop'), e = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const nhom = ds.filter(l => l.nhom), lop = ds.filter(l => !l.nhom), khoi = [...new Set(lop.map(l => l.khoi))];
+  const op = l => `<option value="${e(l.ten)}">${e(l.ten)} (${l.tenHS.length} bạn)</option>`;
+  sel.innerHTML = '<option value="">🌷 Chọn lớp có sẵn…</option>' +
+    (nhom.length ? `<optgroup label="🏆 Đội tuyển, nhóm">${nhom.map(op).join('')}</optgroup>` : '') +
+    khoi.map(k => `<optgroup label="Khối ${e(k)}">${lop.filter(l => l.khoi === k).map(op).join('')}</optgroup>`).join('');
+  $('#lopSan').hidden = false;
+  function chon(ten, im) {
+    const l = ds.find(x => x.ten === ten); if (!l) return;
+    if (!l.tenHS.length) { toast(`${ten} chưa có học sinh`); return; }
+    ta.value = l.tenHS.join('\n'); picked = []; store.set('ttin-picked', picked); store.set('ttin-lop', ten);
+    refreshList(); if (!im) toast(`Đã lấy ${l.tenHS.length} bạn – ${ten}`);
+  }
+  sel.onchange = () => chon(sel.value);
+  const q = new URLSearchParams(location.search).get('lop');
+  if (q && ds.some(x => x.ten === q)) { sel.value = q; chon(q, true); history.replaceState(null, '', location.pathname + location.hash); }
+  else { const c = store.get('ttin-lop', ''), l = ds.find(x => x.ten === c); if (l && parseNames(ta.value).join('\n') === l.tenHS.join('\n')) sel.value = c; }
+})();
 paintMode(); renderThemes(); renderPicked(); refreshList(); show();
 if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => renderThemes());
 })();
